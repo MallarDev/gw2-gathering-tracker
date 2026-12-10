@@ -12,3 +12,5 @@ jobs:
         with:
           name: gathering-tracker
           path: build/Release/gathering-tracker.dll
+          ref: ${{ github.ref }}
+          fetch-depth: 0
