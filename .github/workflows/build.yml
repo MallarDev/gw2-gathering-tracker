@@ -5,6 +5,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
       - run: cmake -S . -B build -A x64
       - run: cmake --build build --config Release
       - run: ctest --test-dir build -C Release --output-on-failure
@@ -12,5 +15,3 @@ jobs:
         with:
           name: gathering-tracker
           path: build/Release/gathering-tracker.dll
-          ref: ${{ github.ref }}
-          fetch-depth: 0
