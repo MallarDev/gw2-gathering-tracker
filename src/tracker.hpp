@@ -9,10 +9,10 @@
 #include <vector>
 namespace gt {
 using Time = std::int64_t; // unix seconds
-struct Vec { float x{},y{},z{}; };
+struct Vec { float x{},y{},z{}; bool operator==(const Vec& b)const{return x==b.x&&y==b.y&&z==b.z;} };
 inline float distance(Vec a,Vec b){return std::sqrt((a.x-b.x)*(a.x-b.x)+(a.y-b.y)*(a.y-b.y)+(a.z-b.z)*(a.z-b.z));}
 inline int count(unsigned map){return map==51?4:map==65?5:0;}
-struct Character { bool watch=false,quick=false; };
+struct Character { bool watch=false,quick=false; bool operator==(const Character& b)const{return watch==b.watch&&quick==b.quick;} };
 struct Farm { std::array<Time,5> nodes{}; Time inferred{}; bool operator==(const Farm& f)const{return nodes==f.nodes&&inferred==f.inferred;} };
 using Key=std::pair<std::string,unsigned>;
 struct Context { std::string name; unsigned map{},instance{}; bool operator==(const Context& b)const{return name==b.name&&map==b.map&&instance==b.instance;} };
@@ -53,5 +53,6 @@ struct Tracker {
   if(interaction){int n=nearest(pos);if(n>=0&&(!f.nodes[n]||wall-f.nodes[n]>=cooldown)){pending=n;start=pos;started=mono;}}
  }
  Time remaining(Time last,Time now)const{return last?std::clamp<Time>(last+cooldown-now,0,cooldown):0;}
+ std::optional<Time> readyStamp(const Farm& f,unsigned map,Time now)const{if(!count(map))return {};Time latest=0;for(int i=0;i<count(map);++i){Time last=std::max(f.nodes[i],f.inferred);if(!last||remaining(last,now))return {};latest=std::max(latest,last);}return latest;}
 };
 }

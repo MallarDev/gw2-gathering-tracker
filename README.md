@@ -1,4 +1,4 @@
-# Gathering Tracker — Nexus addon (0.1.0 prototype)
+# Gathering Tracker — Nexus addon (0.2.0 prototype)
 
 Addon passivo para estimar o cooldown das árvores fixas de Straits of Devastation (map ID 51, 4 árvores) e Malchor's Leap (65, 5 árvores). Não envia teclas, não lê memória não documentada, não usa API key, nem automatiza o jogo.
 
@@ -35,7 +35,7 @@ Cada personagem/mapa possui timestamps por árvore. O painel mostra o maior cool
 - Loading/desconexão: cancela tentativa pendente. Suspensão acima de 30 s descarta contexto volátil, sem inferir conclusão; retorno ao mesmo contexto também limpa a evidência volátil de visita. Uma reconexão curta seguida de mudança de personagem/mapa pode ser indistinguível de uma transição normal — limitação da heurística. Descarregar addon ou fechar cliente não finaliza farm parcial; timestamps já gravados permanecem.
 - Quickness: MumbleLink não tem estado de boons. Não depende de ArcDPS neste protótipo. A flag é uma aproximação por personagem, não detecção real do buff.
 
-O arquivo `addons/gathering-tracker/state.txt` contém configurações, seleção, coordenadas e timestamps. Gravação após mudanças com arquivo temporário e substituição. A opção de limpar timers do personagem/mapa atual permite corrigir falsos positivos. Não suporta gravação concorrente de múltiplos clientes no mesmo diretório nesta versão.
+O arquivo `addons/gathering-tracker/state.txt` contém configurações, seleção, coordenadas e timestamps. Gravação após mudanças com arquivo temporário e substituição. A opção de limpar timers do personagem/mapa atual permite corrigir falsos positivos. A versão 0.2 sincroniza clientes concorrentes que usam o mesmo diretório, por lock de arquivo, merge de alterações locais e substituição atômica. Não execute a versão 0.1 simultaneamente com a 0.2, pois a antiga sobrescreve o estado completo.
 
 ## Testes
 
@@ -48,3 +48,14 @@ ctest --test-dir build --output-on-failure
 Em Linux, compila e testa apenas o núcleo portável. Cobertura básica: coleta normal/Quickness, transições, persistência lógica dos registros, movimento interrompendo coleta, cooldown e desconexão. O DLL e integração com jogo/Nexus, persistência real em disco, calibragem e timings reais não foram testados.
 
 Referências: https://raidcore.gg/gw2/guides/tools/nexus/addon-development/getting-started ; https://raidcore.gg/gw2/guides/tools/nexus/addon-development/shared-resources ; https://wiki.guildwars2.com/wiki/Node_farm ; https://wiki.guildwars2.com/wiki/Quickness
+
+
+## Quick Access, alertas e multi-account (0.2)
+
+- O ícone de árvore na barra Quick Access abre/fecha a janela; ela começa fechada. Também é possível configurar uma tecla no Nexus. Esc fecha a janela quando habilitado no Nexus.
+- O tracker continua observando coletas e sincronizando os timers com a janela fechada. As rotas ficam prontas quando todos os nós têm registro e o cooldown estimado terminou; Unknown nunca é tratado como Ready.
+- O badge nativo do Nexus avisa quando há rota pronta, inclusive ao iniciar com timers vencidos. O Nexus controla o reconhecimento do badge; ele pode permanecer até o clique. O painel mostra o estado atual exato da estimativa. Uma chime curta, embutida na DLL, toca ao surgir uma nova geração pronta; desative em Settings / calibration > Sound notification. Não repete a cada frame. A marca de notificação é persistida, inclusive entre sessões e clientes que compartilham o estado. Rotas antigas vencidas ainda não notificadas podem gerar um alerta na primeira abertura da 0.2.
+- Todas as contas podem aparecer no mesmo seletor: a identificação é pelo nome único do personagem, não pelo Display Name da conta, pois MumbleLink não fornece esse último. Renomear/apagar e recriar um personagem exige ajuste manual dos registros. Não há envio de teclas nem necessidade de API key.
+- **Instâncias simultâneas:** configure nomes MumbleLink diferentes (por exemplo, argumentos de jogo `-mumble GT_Main` e `-mumble GT_Alt`). O Nexus fornece o link correspondente à instância. Se os clientes usam a mesma pasta de addon, compartilham o estado automaticamente.
+- **Instalações/prefixos Wine separados:** configure a variável de ambiente `GW2_GATHERING_TRACKER_DIR` em todos os launchers apontando para o mesmo diretório físico, acessível ao processo Windows (por exemplo, `Z:\home\usuario\gw2-gathering-tracker`). Antes de iniciar, copie o `state.txt` existente para esse diretório, se quiser preservar os registros antigos. Faça backup antes de migrar. Não use uma pasta de rede que não suporte locks de arquivo; o suporte a locks entre prefixos Wine precisa de validação prática. Não altere/apague `state.lock` enquanto os clientes estiverem abertos.
+- O código não identifica automaticamente a conta nem sincroniza entre computadores; o escopo é o mesmo armazenamento local. Não foi validado dentro do jogo.

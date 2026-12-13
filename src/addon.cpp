@@ -4,6 +4,11 @@
 #include "Mumble.h"
 #include "imgui.h"
 #include "tracker.hpp"
+#include "state.hpp"
+#include "icons.hpp"
+#include <mmsystem.h>
+#include <system_error>
+#include <utility>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -14,25 +19,80 @@
 using namespace gt;
 namespace {
 AddonAPI_t* api{}; NexusLinkData_t* nexus{}; Mumble::Data* mumble{}; Mumble::Identity* identity{};
-Tracker tracker; std::filesystem::path path; std::atomic<bool> pressed{}; std::atomic<int> key{0x46}; bool saveError=false; bool suspended=false; double suspendedAt=0; unsigned lastTick=0; double lastTickAt=0; bool tickSeen=false;
+Tracker tracker; std::filesystem::path path;
+State baseline; bool initialized=false, sound=true, visible=false, wasVisible=false, shortcutAdded=false;
+std::atomic<unsigned> toggleRequests{0}; std::map<Key,Time> lastReady;
+double nextSync=0, lastUiFrame=-100; bool uiCapturesKeyboard=false;
+const char* shortcutId="GT_SHORTCUT"; const char* toggleId="GT_TOGGLE";
+std::vector<unsigned char> wave; bool soundPlayed=false;
+ std::atomic<bool> pressed{}; std::atomic<int> key{0x46}; bool saveError=false; bool suspended=false; double suspendedAt=0; unsigned lastTick=0; double lastTickAt=0; bool tickSeen=false;
 Time wall(){return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();}
 double mono(){return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();}
 const char* mapName(unsigned m){return m==51?"Straits":"Malchor";}
-void save(){
- if(!tracker.dirty)return; auto temp=path; temp+=L".tmp";
- std::ofstream f(temp,std::ios::trunc);f<<"settings "<<tracker.cooldown<<' '<<tracker.seconds<<' '<<tracker.radius<<' '<<tracker.infer<<' '<<key.load()<<'\n';
- for(auto& [n,c]:tracker.characters)f<<"char "<<std::quoted(n)<<' '<<c.watch<<' '<<c.quick<<'\n';
- for(auto& [m,ps]:tracker.points)for(auto p:ps)f<<"point "<<m<<' '<<std::setprecision(9)<<p.x<<' '<<p.y<<' '<<p.z<<'\n';
- for(auto& [k,v]:tracker.farms){f<<"farm "<<std::quoted(k.first)<<' '<<k.second<<' '<<v.inferred;for(auto t:v.nodes)f<<' '<<t;f<<'\n';}
- f.flush();bool ok=bool(f);f.close();if(ok&&MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){tracker.dirty=false;saveError=false;}else saveError=true;
+// Stable lock file: never rename or delete it. Non-blocking byte-range lock,
+// released by the OS when a client exits. All writers read/merge/write under it.
+struct FileLock{
+ HANDLE handle=INVALID_HANDLE_VALUE; OVERLAPPED ov{}; bool locked=false;
+ explicit FileLock(const std::filesystem::path& p){
+  handle=CreateFileW(p.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+  if(handle!=INVALID_HANDLE_VALUE)locked=LockFileEx(handle,LOCKFILE_EXCLUSIVE_LOCK|LOCKFILE_FAIL_IMMEDIATELY,0,1,0,&ov)!=FALSE;
+ }
+ ~FileLock(){if(locked)UnlockFileEx(handle,0,1,0,&ov);if(handle!=INVALID_HANDLE_VALUE)CloseHandle(handle);}
+};
+State snapshot(){
+ State s;s.settings={tracker.cooldown,tracker.seconds,tracker.radius,tracker.infer,key.load(),sound};
+ s.characters=tracker.characters;s.points=tracker.points;
+ for(const auto& [k,f]:tracker.farms)if(!emptyFarm(f))s.farms.emplace(k,f);
+ s.notified=baseline.notified;return s;
 }
-void load(){std::ifstream f(path);std::string kind;while(f>>kind){
- if(kind=="settings"){int k;f>>tracker.cooldown>>tracker.seconds>>tracker.radius>>tracker.infer>>k;if(f)key=k;}
- else if(kind=="char"){std::string n;Character c; if(f>>std::quoted(n)>>c.watch>>c.quick)tracker.characters[n]=c;}
- else if(kind=="point"){unsigned m;Vec p;if(f>>m>>p.x>>p.y>>p.z&&count(m)&&(int)tracker.points[m].size()<count(m))tracker.points[m].push_back(p);}
- else if(kind=="farm"){Key k;Farm v;f>>std::quoted(k.first)>>k.second>>v.inferred;for(auto& t:v.nodes)f>>t;if(f&&count(k.second))tracker.farms[k]=v;}
- else {std::string rest;std::getline(f,rest);}}
- tracker.cooldown=std::clamp(tracker.cooldown,60,86400);tracker.seconds=std::clamp(tracker.seconds,0.5f,10.f);tracker.radius=std::clamp(tracker.radius,0.5f,10.f);
+void apply(const State& s){
+ if(!(tracker.points==s.points)){tracker.cancel();tracker.visitLast=0;}
+ if(tracker.context){auto n=tracker.context->name;auto it=s.characters.find(n);if(it==s.characters.end()||!it->second.watch){tracker.cancel();tracker.visitLast=0;}else if(tracker.characters.count(n)&&tracker.characters.at(n).quick!=it->second.quick)tracker.cancel();}
+ tracker.cooldown=s.settings.cooldown;tracker.seconds=s.settings.seconds;tracker.radius=s.settings.radius;tracker.infer=s.settings.infer;key=s.settings.key;sound=s.settings.sound;
+ tracker.characters=s.characters;tracker.points=s.points;tracker.farms=s.farms;tracker.dirty=false;
+}
+bool readDisk(State& s){
+ std::error_code ec;bool exists=std::filesystem::exists(path,ec);if(ec)return false;if(!exists){s=State{};return !initialized;}
+ std::ifstream in(path);return in&&readState(in,s);
+}
+bool writeDisk(const State& s){
+ auto temp=path;temp+=L".tmp";
+ std::ofstream f(temp,std::ios::trunc);if(!f)return false;writeState(f,s);f.flush();f.close();
+ return bool(f)&&MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
+}
+void prepareSound(){
+ // A soft two-note chime, 16-bit mono PCM at 22050 Hz.
+ constexpr unsigned rate=22050,samples=rate*32/100;
+ auto add=[&](const char* s){while(*s)wave.push_back(static_cast<unsigned char>(*s++));};
+ auto le=[&](unsigned n,int size){for(int i=0;i<size;++i)wave.push_back(static_cast<unsigned char>(n>>(8*i)));};
+ wave.clear();wave.reserve(44+samples*2);
+ add("RIFF");le(36+samples*2,4);add("WAVEfmt ");le(16,4);le(1,2);le(1,2);le(rate,4);le(rate*2,4);le(2,2);le(16,2);add("data");le(samples*2,4);
+ for(unsigned i=0;i<samples;++i){double t=double(i)/rate,local=std::fmod(t,.16),freq=t<.16?660.:880.;
+  double envelope=std::min(1.,local/.012)*std::max(0.,1.-local/.16);
+  auto v=static_cast<short>(std::sin(6.283185307179586*freq*local)*4200.*envelope);le(static_cast<unsigned short>(v),2);}
+}
+void playChime(){if(!wave.empty()){soundPlayed=PlaySoundA(reinterpret_cast<LPCSTR>(wave.data()),nullptr,SND_MEMORY|SND_ASYNC|SND_NODEFAULT)!=FALSE;}}
+bool syncState(Time now,bool notify){
+ auto lockPath=path.parent_path()/L"state.lock";FileLock lock(lockPath);if(!lock.locked)return false;
+ State remote;if(!readDisk(remote)){saveError=true;return false;}
+ State merged=initialized?merge(baseline,snapshot(),remote):remote;
+ auto ready=readyFarms(merged,now);bool changed=notify&&claimReady(merged,ready);
+ // Create the file on first initialization as well, so subsequent deletion is not silently ignored.
+ std::error_code ec;bool exists=std::filesystem::exists(path,ec);
+ if(ec||((!(merged==remote)||!exists)&&!writeDisk(merged))){saveError=true;return false;}
+ apply(merged);baseline=std::move(merged);initialized=true;saveError=false;
+ // Audio is played only by the client that atomically claimed the new generation.
+ if(changed&&sound)playChime();
+ if(notify&&shortcutAdded&&!ready.empty()&&(ready!=lastReady||(wasVisible&&!visible)))api->QuickAccess_Notify(shortcutId);
+ lastReady=std::move(ready);wasVisible=visible;return true;
+}
+void toggle(const char*,bool released){if(!released)toggleRequests.fetch_add(1,std::memory_order_relaxed);}
+void registerShortcut(){
+ if(shortcutAdded)return;
+ // Retry until both textures have actually been created, avoiding the generic fallback icon.
+ if(!api->Textures_Get("GT_ICON")||!api->Textures_Get("GT_ICON_HOVER"))return;
+ api->QuickAccess_Add(shortcutId,"GT_ICON","GT_ICON_HOVER",toggleId,"Gathering Tracker");
+ shortcutAdded=true;if(!lastReady.empty())api->QuickAccess_Notify(shortcutId);
 }
 UINT wnd(HWND,UINT msg,WPARAM w,LPARAM l){if((msg==WM_KEYDOWN||msg==WM_SYSKEYDOWN)&&w==static_cast<WPARAM>(key.load())&&!(l&(1LL<<30)))pressed=true;return msg;}
 std::string name(){if(!identity)return {};size_t n=0;while(n<sizeof(identity->Name)&&identity->Name[n])++n;return {identity->Name,n};}
@@ -46,17 +106,32 @@ void timer(const std::string& n,unsigned m,Time now){
  else if(!max)ImGui::TextColored(ImVec4(.4f,.85f,.5f,1),"Ready%s",estimated?" ~":"");
  else ImGui::Text("%02lld:%02lld%s (%d/%d)",(long long)(max/60),(long long)(max%60),estimated?" ~":"",ready,count(m));
 }
-void render(){
- const auto now=wall(); const auto t=mono(); bool input=pressed.exchange(false);
+void tick(){
+ const auto now=wall();const auto t=mono();bool input=pressed.exchange(false);
+ if(toggleRequests.exchange(0,std::memory_order_relaxed)%2)visible=!visible;
+ registerShortcut();
+ if(t>=nextSync){nextSync=t+(tracker.dirty?.2:1.);syncState(now,true);}
+ if(!initialized)return;
+
  bool live=nexus&&mumble&&identity&&nexus->IsGameplay;
  if(mumble&&(!tickSeen||mumble->UITick!=lastTick)){lastTick=mumble->UITick;lastTickAt=t;tickSeen=true;}
  live=live&&tickSeen&&t-lastTickAt<2.0;
  std::string n=live?name():std::string(); unsigned m=live?mumble->Context.MapID:0;
  live=live&&!n.empty()&&m&&identity->MapID==m;
  if(!live){if(!suspended){suspended=true;suspendedAt=t;}tracker.suspend();if(t-suspendedAt>30)tracker.disconnect();}
- else {Context next{n,m,mumble->Context.InstanceID};if(suspended){input=false;if(tracker.context&&*tracker.context==next)tracker.visitLast=0;}if(!tracker.context||!(*tracker.context==next))input=false;suspended=false;tracker.enter(next);bool eligible=mumble->Context.IsGameFocused&&!mumble->Context.IsTextboxFocused&&!mumble->Context.IsMapOpen&&!mumble->Context.IsInCombat&&mumble->Context.MountIndex==Mumble::EMountIndex::None&&!ImGui::GetIO().WantCaptureKeyboard;tracker.frame(t,now,pos(),input,eligible);}
+ else {Context next{n,m,mumble->Context.InstanceID};if(suspended){input=false;if(tracker.context&&*tracker.context==next)tracker.visitLast=0;}if(!tracker.context||!(*tracker.context==next))input=false;suspended=false;tracker.enter(next);bool eligible=mumble->Context.IsGameFocused&&!mumble->Context.IsTextboxFocused&&!mumble->Context.IsMapOpen&&!mumble->Context.IsInCombat&&mumble->Context.MountIndex==Mumble::EMountIndex::None&&!(t-lastUiFrame<.5&&uiCapturesKeyboard);tracker.frame(t,now,pos(),input,eligible);}
+ // Flush a completed observation promptly; failed lock acquisition is retried next tick.
+ if(tracker.dirty&&t>=nextSync-.8){nextSync=t+.2;syncState(now,true);}
+}
+void render(){
+ lastUiFrame=mono();uiCapturesKeyboard=ImGui::GetIO().WantCaptureKeyboard;
+ if(!visible)return;
+ const auto now=wall();bool live=tracker.context.has_value()&&!suspended&&mumble&&identity;
+ std::string n=live?tracker.context->name:std::string();unsigned m=live?tracker.context->map:0;
  ImGui::SetNextWindowSize(ImVec2(490,0),ImGuiCond_FirstUseEver);
- if(ImGui::Begin("Gathering Tracker")){
+ if(ImGui::Begin("Gathering Tracker",&visible)){
+  if(!initialized){ImGui::TextUnformatted("Waiting for shared state...");if(saveError)ImGui::TextUnformatted("Could not read shared state");ImGui::End();return;}
+  if(!lastReady.empty())ImGui::TextColored(ImVec4(.4f,.85f,.5f,1),"%d farm routes ready",(int)lastReady.size());
   if(ImGui::BeginCombo("Characters","Select characters")){for(auto& [ch,c]:tracker.characters){ImGui::PushID(ch.c_str());if(ImGui::Checkbox(ch.c_str(),&c.watch)){tracker.dirty=true;tracker.cancel();if(tracker.context&&tracker.context->name==ch&&!c.watch)tracker.visitLast=0;}ImGui::PopID();}ImGui::EndCombo();}
   if(ImGui::BeginTable("timers",3,ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_RowBg)){
    ImGui::TableSetupColumn("Character");ImGui::TableSetupColumn("Straits");ImGui::TableSetupColumn("Malchor");ImGui::TableHeadersRow();
@@ -64,6 +139,8 @@ void render(){
   if(tracker.pending)ImGui::TextUnformatted("Detecting gathering...");
   if(saveError)ImGui::TextUnformatted("Could not save data");
   if(ImGui::CollapsingHeader("Settings / calibration")){
+   if(ImGui::Checkbox("Sound notification",&sound))tracker.dirty=true;
+   ImGui::TextWrapped("Shared state: %s",path.u8string().c_str());
    int minutes=tracker.cooldown/60;if(ImGui::SliderInt("Respawn (minutes)",&minutes,1,120)){tracker.cooldown=minutes*60;tracker.dirty=true;}
    if(ImGui::SliderFloat("Normal gathering (seconds)",&tracker.seconds,.5f,6.f))tracker.dirty=true;
    if(ImGui::SliderFloat("Node radius (meters)",&tracker.radius,.5f,8.f))tracker.dirty=true;
@@ -77,9 +154,28 @@ void render(){
    if(live&&count(m)&&ImGui::Button("Clear current character/map timers")){tracker.farms.erase({n,m});tracker.visitLast=0;tracker.cancel();tracker.dirty=true;}
    ImGui::TextUnformatted("~ = inferred; Unknown = no observation yet.");
   }
- }ImGui::End();save();
+ }ImGui::End();
 }
-void onLoad(AddonAPI_t* a){api=a;ImGui::SetCurrentContext((ImGuiContext*)a->ImguiContext);ImGui::SetAllocatorFunctions((void*(*)(size_t,void*))a->ImguiMalloc,(void(*)(void*,void*))a->ImguiFree);nexus=(NexusLinkData_t*)a->DataLink_Get(DL_NEXUS_LINK);mumble=(Mumble::Data*)a->DataLink_Get(DL_MUMBLE_LINK);identity=(Mumble::Identity*)a->DataLink_Get(DL_MUMBLE_LINK_IDENTITY);path=std::filesystem::u8path(a->Paths_GetAddonDirectory("gathering-tracker"));std::error_code ec;std::filesystem::create_directories(path,ec);path/="state.txt";load();a->WndProc_Register(wnd);a->GUI_Register(RT_Render,render);}
-void onUnload(){api->WndProc_Deregister(wnd);api->GUI_Deregister(render);tracker.disconnect();save();}
+void onLoad(AddonAPI_t* a){
+ api=a;ImGui::SetCurrentContext((ImGuiContext*)a->ImguiContext);ImGui::SetAllocatorFunctions((void*(*)(size_t,void*))a->ImguiMalloc,(void(*)(void*,void*))a->ImguiFree);
+ nexus=(NexusLinkData_t*)a->DataLink_Get(DL_NEXUS_LINK);mumble=(Mumble::Data*)a->DataLink_Get(DL_MUMBLE_LINK);identity=(Mumble::Identity*)a->DataLink_Get(DL_MUMBLE_LINK_IDENTITY);
+ auto dir=std::filesystem::u8path(a->Paths_GetAddonDirectory("gathering-tracker"));
+ DWORD size=GetEnvironmentVariableW(L"GW2_GATHERING_TRACKER_DIR",nullptr,0);
+ if(size>1){std::wstring value(size,L'\0');DWORD got=GetEnvironmentVariableW(L"GW2_GATHERING_TRACKER_DIR",value.data(),size);if(got&&got<size){value.resize(got);dir=value;}}
+ std::error_code ec;std::filesystem::create_directories(dir,ec);path=dir/"state.txt";
+ prepareSound();
+ a->Textures_LoadFromMemory("GT_ICON",treeIcon,sizeof(treeIcon),nullptr);
+ a->Textures_LoadFromMemory("GT_ICON_HOVER",treeHover,sizeof(treeHover),nullptr);
+ a->InputBinds_RegisterWithString(toggleId,toggle,"(null)");
+ a->GUI_RegisterCloseOnEscape("Gathering Tracker",&visible);
+ a->WndProc_Register(wnd);a->GUI_Register(RT_PreRender,tick);a->GUI_Register(RT_Render,render);
 }
-extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef(){static AddonDefinition_t d{};d.Signature=0x6B7A4E21;d.APIVersion=NEXUS_API_VERSION;d.Name="Gathering Tracker";d.Author="Gathering Tracker";d.Description="Estimated gathering cooldowns";d.Version.Major=0;d.Version.Minor=1;d.Load=onLoad;d.Unload=onUnload;d.Flags=AF_None;d.Provider=UP_None;return &d;}
+void onUnload(){
+ api->GUI_Deregister(tick);api->GUI_Deregister(render);api->WndProc_Deregister(wnd);
+ api->GUI_DeregisterCloseOnEscape("Gathering Tracker");if(shortcutAdded){api->QuickAccess_Remove(shortcutId);shortcutAdded=false;}api->InputBinds_Deregister(toggleId);
+ tracker.disconnect();if(initialized&&tracker.dirty)for(int i=0;i<10;++i){if(syncState(wall(),false))break;Sleep(20);}
+ if(soundPlayed)PlaySoundA(nullptr,nullptr,0);
+}
+
+}
+extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef(){static AddonDefinition_t d{};d.Signature=0x6B7A4E21;d.APIVersion=NEXUS_API_VERSION;d.Name="Gathering Tracker";d.Author="Gathering Tracker";d.Description="Estimated gathering cooldowns";d.Version.Major=0;d.Version.Minor=2;d.Load=onLoad;d.Unload=onUnload;d.Flags=AF_None;d.Provider=UP_None;return &d;}
