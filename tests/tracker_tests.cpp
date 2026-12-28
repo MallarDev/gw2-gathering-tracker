@@ -36,15 +36,10 @@ void lootTests(){
  Tracker t;t.useDrf=true;t.enter({"A",65,1});t.characters["A"]={true,false,false};
  t.points[65]={{0,0,0},{20,0,0},{10,0,0},{24,0,0},{-22,0,0}};
  t.frame(0,1000,{},true,true);
- t.observe({"B",15,1});t.observe({"A",15,-1});t.observe({"A",15,7});
- for(int i=1;i<=65;++i)t.frame(i*.1,1000+i/10,{},false,true);
- check(!t.pending&&emptyFarm(t.farms[{"A",65}]));
- t.suspend();t.frame(0,1000,{},true,true);
- for(int i=1;i<=45;++i){
-  if(i==10)t.observe(*drop);
-  if(i==23)t.observe({"A",3,2.3});
-  t.frame(i*.1,1000+i/10,{},false,true);
- }
+ t.observe({"B",15,0},{},1000);t.observe({"A",15,-1},{},1000);t.observe({"A",15,7},{},1000);
+ check(emptyFarm(t.farms[{"A",65}]));
+ t.frame(1,1001,{},false,false);t.observe(*drop,{},1001);
+ t.frame(2.3,1002,{},false,false);t.observe({"A",3,2.3},{},1002);
  auto& f=t.farms[{"A",65}];
  check(t.lastLoot==6&&t.lastNodes==2&&f.nodes[0]&&f.nodes[2]&&!f.nodes[1]);
  t.enter({"B",65,1});check(!f.inferred);
@@ -54,16 +49,34 @@ void lootTests(){
  check(t.lastNodes==4&&b.nodes[4]&&!b.nodes[3]);
  t.enter({"C",65,1});check(!b.inferred);
  t.useDrf=true;t.characters["C"]={true,true,false};
- t.frame(20,1000,{},true,true);t.observe({"C",15,20.1});t.suspend();
+ t.frame(20,1000,{},true,true);t.suspend();t.observe({"C",15,20.1},{},1000);
  check(emptyFarm(t.farms[{"C",65}]));
- // A fresh attempt after a switch must ignore late loot from the previous client.
  t.enter({"D",65,1});t.characters["D"]={true,false,false};
- t.frame(21,1001,{},true,true);t.observe({"C",15,21.1});
- for(int i=1;i<=60;++i){
-  if(i==33)t.observe({"D",12,24.3});
-  t.frame(21+i*.1,1001+i/10,{},false,true);
- }
+ t.frame(21,1001,{},false,false);t.observe({"C",15,21},{},1001);
+ t.frame(24.3,1004,{},false,false);t.observe({"D",12,24.3},{},1004);
  check(t.lastLoot==12&&t.lastNodes==4&&!t.farms[{"D",65}].nodes[3]);
+ // Three DRF frames at +0, +1, +3 seconds, no interaction key or focus.
+ for(unsigned map:{51u,65u})for(int calibrated:{0,1,count(map)}){
+  Tracker r;r.useDrf=true;r.enter({"Test",map,1});r.characters["Test"].watch=true;
+  for(int i=0;i<calibrated;++i)r.points[map].push_back({float(i*4),0,0});
+  Key key{"Test",map};
+  for(int i:{0,1,3}){
+   r.frame(100+i,2000+i,{},false,false);
+   r.observe({"Test",i==3?4:5,double(100+i)},{},2000+i);
+  }
+  check(r.lastLoot==14&&r.lastNodes==count(map));
+  check(r.readyStamp(r.farms[key],map,5603)==2003);
+  check(!r.readyStamp(r.farms[key],map,5602));
+  r.suspend();r.enter({"Alt",map,1});
+  check(r.readyStamp(r.farms[key],map,5603)==2003);
+ }
+ Tracker u;u.useDrf=true;u.enter({"Test",65,1});u.characters["Test"].watch=true;
+ u.frame(1,1000,{},false,false);u.observe({"Test",3,1},{},1000);
+ u.frame(6,1005,{},false,false);u.observe({"Test",11,6},{},1005);
+ check(emptyFarm(u.farms[{"Test",65}]));
+ u.points[65]={{100,0,0}};
+ u.frame(11,1010,{},false,false);u.observe({"Test",14,11},{},1010);
+ check(emptyFarm(u.farms[{"Test",65}]));
  State legacy;std::istringstream old("settings 3600 2.8 3 1 70\nchar \"A\" 1 0 1 1\n");
  check(readState(old,legacy)&&legacy.characters["A"].reaping);
  State st;st.characters=t.characters;std::stringstream stream;writeState(stream,st);

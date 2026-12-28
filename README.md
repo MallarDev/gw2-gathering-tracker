@@ -1,10 +1,10 @@
-# Gathering Tracker — Nexus addon (0.4.0 beta)
+# Gathering Tracker — Nexus addon (0.4.1 beta)
 
 Addon passivo para estimar o cooldown das árvores fixas de Straits of Devastation (map ID 51, 4 árvores) e Malchor's Leap (65, 5 árvores). Não envia teclas, não lê memória não documentada, não usa API key, nem automatiza o jogo.
 
 ## Elder Wood Log e Glyph of Reaping (0.4 beta)
 
-A captura de tela foi removida. Não é necessário Pie UI, OCR, Shift nem ensinar ícones ou números. As posições das árvores continuam necessárias. Atualize a DLL em todos os clientes. Os timers, opções de Quickness, seleção e opção de Reaping são mantidos. O arquivo elder-wood.txt antigo é ignorado.
+A captura de tela foi removida. Não é necessário Pie UI, OCR, Shift nem ensinar ícones ou números. Calibre as posições para acompanhar árvores individuais. Atualize a DLL em todos os clientes. Os timers, opções de Quickness, seleção e opção de Reaping são mantidos. O arquivo elder-wood.txt antigo é ignorado.
 
 ### Ativar a leitura dos drops
 
@@ -13,7 +13,9 @@ A captura de tela foi removida. Não é necessário Pie UI, OCR, Shift nem ensin
 3. Reinicie o jogo e abra Gathering Tracker. Uma conexão aberta mostra "DRF: connected, waiting for data". Isso por si só não confirma a autenticação. Ao receber uma entrada positiva de Elder Wood o status muda para "DRF: received Elder Wood". O resultado da interação aceita aparece em separado. O addon não grava tokens nem mensagens em state.txt.
 4. Para estimar o glifo pela quantidade, deixe **Assume Glyph of Reaping on axe** desligado. Ative se usa o glifo sempre e quer incluir todas as árvores disponíveis no raio estimado de 900 unidades (22,86 m) após um ganho de madeira.
 
-O cliente lê mensagens data de wss://drf.rs/ws em segundo plano e soma somente ganhos de Elder Wood Log (19722) do personagem com o nome exato na interação em andamento. O tempo de chegada local define a janela, até a duração normal configurada mais 3 segundos. Atrasos, eventos repetidos, madeira de outra origem e bônus podem alterar a estimativa. A contagem considera aproximadamente três toras por árvore e prioriza as posições mais próximas, sem reiniciar timers ativos. A quantidade sugere o efeito do glifo, sem confirmar o equipamento. Com DRF ou Reaping, sair do mapa não completa árvores distantes.
+Com DRF, o ganho de Elder Wood Log (19722) inicia a contagem diretamente, sem exigir F, Quickness, foco da janela ou tempo parado. O personagem ativo deve estar monitorado no mapa correto. A janela de agrupamento usa a chegada local, com até 3 s entre lotes, 6 s no total e deslocamento de até 5 m. O timer é atualizado a cada lote aceito. O painel mostra a quantidade, a estimativa e o motivo de descartes.
+
+Com posições calibradas, o tracker prioriza árvores próximas e estima uma árvore por três toras, arredondando quando há pelo menos seis toras. Com calibração incompleta, a opção de estimar a rota inteira (~) é automática para 11 a 15 toras em Straits e 14 a 18 em Malchor, desde que todos os pontos cadastrados estejam no alcance. Sem pontos, esse critério usa só o mapa e a quantidade. Receber madeira de outra origem pode gerar falso positivo. O botão Clear current character/map timers corrige o registro. A quantidade sugere Reaping sem confirmar o glifo equipado. A saída do mapa não completa árvores distantes no modo DRF.
 
 Com token configurado, uma tentativa sem ganho detectado não cria cooldown, inclusive se o serviço estiver offline. Há reconexão automática. Sem a variável, o painel mostra "Timer only" e continua disponível a heurística local por tempo e posição, sem identificação de itens. A leitura real em GW2, incluindo WinHTTP WebSocket no Wine/Proton, requer validação em jogo.
 
@@ -41,7 +43,7 @@ Copie `build/Release/gathering-tracker.dll` para `<GW2>/addons/`, abra Nexus (Ct
 
 ## Modelo de detecção
 
-O callback WndProc observa o pressionamento, não consome a entrada. O loop de render consulta MumbleLink e NexusLink. Uma tentativa só começa em gameplay, com personagem observado, perto de um ponto calibrado, fora de combate, sem montagem, sem mapa aberto ou campo de texto. Movimento >0,45 m, afastamento do ponto, tela inválida ou intervalo de amostragem >0,5 s cancelam a tentativa. Sem DRF, a conclusão por tempo parado é **heurística**, não confirmação de loot; NPCs, outra interação, cancelamento com outra skill e o estado real do nó podem produzir falsos positivos/negativos.
+No modo sem DRF, o callback WndProc observa o pressionamento, não consome a entrada. O loop de render consulta MumbleLink e NexusLink. Uma tentativa só começa em gameplay, com personagem observado, perto de um ponto calibrado, fora de combate, sem montagem, sem mapa aberto ou campo de texto. Movimento >0,45 m, afastamento do ponto, tela inválida ou intervalo de amostragem >0,5 s cancelam a tentativa. Sem DRF, a conclusão por tempo parado é **heurística**, não confirmação de loot; NPCs, outra interação, cancelamento com outra skill e o estado real do nó podem produzir falsos positivos/negativos.
 
 Cada personagem/mapa possui timestamps por árvore. O painel mostra o maior cooldown restante, isto é, estimativa de quando todas as árvores conhecidas estarão prontas, além de contagem de árvores conhecidas/prontas. `Unknown` indica falta de registro; `Ready` significa somente que o tempo estimado passou. `~` indica inferência pela saída do mapa/personagem. O horário persistido é Unix time, de modo que o cooldown continua offline.
 

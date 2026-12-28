@@ -124,8 +124,9 @@ void tick(){
  live=live&&!n.empty()&&m&&identity->MapID==m;
  if(!live){drf.drain();if(!suspended){suspended=true;suspendedAt=t;}tracker.suspend();if(t-suspendedAt>30)tracker.disconnect();}
  else {Context next{n,m,mumble->Context.InstanceID};if(suspended){input=false;if(tracker.context&&*tracker.context==next)tracker.visitLast=0;}if(!tracker.context||!(*tracker.context==next)){input=false;}suspended=false;tracker.enter(next);bool eligible=mumble->Context.IsGameFocused&&!mumble->Context.IsTextboxFocused&&!mumble->Context.IsMapOpen&&!mumble->Context.IsInCombat&&mumble->Context.MountIndex==Mumble::EMountIndex::None&&!(t-lastUiFrame<.5&&uiCapturesKeyboard);
-  for(const auto& drop:drf.drain())tracker.observe(drop);
-  tracker.frame(t,now,pos(),input,eligible);
+  auto location=pos();
+  tracker.frame(t,now,location,input,eligible);
+  for(const auto& drop:drf.drain())tracker.observe(drop,location,now);
  }
  // Flush a completed observation promptly; failed lock acquisition is retried next tick.
  if(tracker.dirty&&t>=nextSync-.8){nextSync=t+.2;syncState(now,true);}
@@ -146,6 +147,7 @@ void render(){
   if(tracker.pending)ImGui::TextUnformatted("Detecting gathering...");
   if(live&&tracker.lastLoot)ImGui::Text("Elder Wood Log: +%d, estimated %d tree(s)",tracker.lastLoot,tracker.lastNodes);
   ImGui::TextUnformatted(drf.info());
+  if(live&&tracker.useDrf&&*tracker.drfResult)ImGui::TextWrapped("%s (map %u): %s",n.c_str(),m,tracker.drfResult);
   if(saveError)ImGui::TextUnformatted("Could not save data");
   if(ImGui::CollapsingHeader("Settings / calibration")){
    if(ImGui::Checkbox("Sound notification",&sound))tracker.dirty=true;
@@ -194,4 +196,4 @@ void onUnload(){
 }
 
 }
-extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef(){static AddonDefinition_t d{};d.Signature=0x6B7A4E21;d.APIVersion=NEXUS_API_VERSION;d.Name="Gathering Tracker";d.Author="Gathering Tracker";d.Description="Estimated gathering cooldowns";d.Version.Major=0;d.Version.Minor=4;d.Load=onLoad;d.Unload=onUnload;d.Flags=AF_None;d.Provider=UP_None;return &d;}
+extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef(){static AddonDefinition_t d{};d.Signature=0x6B7A4E21;d.APIVersion=NEXUS_API_VERSION;d.Name="Gathering Tracker";d.Author="Gathering Tracker";d.Description="Estimated gathering cooldowns";d.Version.Major=0;d.Version.Minor=4;d.Version.Build=1;d.Load=onLoad;d.Unload=onUnload;d.Flags=AF_None;d.Provider=UP_None;return &d;}
