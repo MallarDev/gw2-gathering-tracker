@@ -6,6 +6,7 @@
 #include "tracker.hpp"
 #include "state.hpp"
 #include "icons.hpp"
+#include "vision.hpp"
 #include <mmsystem.h>
 #include <system_error>
 #include <utility>
@@ -19,13 +20,13 @@
 using namespace gt;
 namespace {
 AddonAPI_t* api{}; NexusLinkData_t* nexus{}; Mumble::Data* mumble{}; Mumble::Identity* identity{};
-Tracker tracker; std::filesystem::path path;
+Vision vision;Tracker tracker; std::filesystem::path path;
 State baseline; bool initialized=false, sound=true, visible=false, wasVisible=false, shortcutAdded=false;
 std::atomic<unsigned> toggleRequests{0}; std::map<Key,Time> lastReady;
 double nextSync=0, lastUiFrame=-100; bool uiCapturesKeyboard=false;
 const char* shortcutId="GT_SHORTCUT"; const char* toggleId="GT_TOGGLE";
 std::vector<unsigned char> wave; bool soundPlayed=false;
- std::atomic<bool> pressed{}; std::atomic<int> key{0x46}; bool saveError=false; bool suspended=false; double suspendedAt=0; unsigned lastTick=0; double lastTickAt=0; bool tickSeen=false;
+ std::atomic<bool> pressed{},samplePressed{}; std::atomic<int> key{0x46}; bool saveError=false; bool suspended=false; double suspendedAt=0; unsigned lastTick=0; double lastTickAt=0; bool tickSeen=false;
 Time wall(){return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();}
 double mono(){return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();}
 const char* mapName(unsigned m){return m==51?"Straits":"Malchor";}
@@ -47,7 +48,7 @@ State snapshot(){
 }
 void apply(const State& s){
  if(!(tracker.points==s.points)){tracker.cancel();tracker.visitLast=0;}
- if(tracker.context){auto n=tracker.context->name;auto it=s.characters.find(n);if(it==s.characters.end()||!it->second.watch){tracker.cancel();tracker.visitLast=0;}else if(tracker.characters.count(n)&&tracker.characters.at(n).quick!=it->second.quick)tracker.cancel();}
+ if(tracker.context){auto n=tracker.context->name;auto it=s.characters.find(n);if(it==s.characters.end()||!it->second.watch){tracker.cancel();tracker.visitLast=0;}else if(tracker.characters.count(n)&&!(tracker.characters.at(n)==it->second))tracker.cancel();}
  tracker.cooldown=s.settings.cooldown;tracker.seconds=s.settings.seconds;tracker.radius=s.settings.radius;tracker.infer=s.settings.infer;key=s.settings.key;sound=s.settings.sound;
  tracker.characters=s.characters;tracker.points=s.points;tracker.farms=s.farms;tracker.dirty=false;
 }
@@ -94,7 +95,10 @@ void registerShortcut(){
  api->QuickAccess_Add(shortcutId,"GT_ICON","GT_ICON_HOVER",toggleId,"Gathering Tracker");
  shortcutAdded=true;if(!lastReady.empty())api->QuickAccess_Notify(shortcutId);
 }
-UINT wnd(HWND,UINT msg,WPARAM w,LPARAM l){if((msg==WM_KEYDOWN||msg==WM_SYSKEYDOWN)&&w==static_cast<WPARAM>(key.load())&&!(l&(1LL<<30)))pressed=true;return msg;}
+UINT wnd(HWND,UINT msg,WPARAM w,LPARAM l){if((msg==WM_KEYDOWN||msg==WM_SYSKEYDOWN)&&!(l&(1LL<<30))){
+ if(w==static_cast<WPARAM>(key.load()))pressed=true;
+ if(w==VK_SHIFT||w==VK_LSHIFT||w==VK_RSHIFT)samplePressed=true;
+ }return msg;}
 std::string name(){if(!identity)return {};size_t n=0;while(n<sizeof(identity->Name)&&identity->Name[n])++n;return {identity->Name,n};}
 Vec pos(){auto p=mumble->AvatarPosition;return {p.X,p.Y,p.Z};}
 void timer(const std::string& n,unsigned m,Time now){
@@ -119,11 +123,27 @@ void tick(){
  std::string n=live?name():std::string(); unsigned m=live?mumble->Context.MapID:0;
  live=live&&!n.empty()&&m&&identity->MapID==m;
  if(!live){if(!suspended){suspended=true;suspendedAt=t;}tracker.suspend();if(t-suspendedAt>30)tracker.disconnect();}
- else {Context next{n,m,mumble->Context.InstanceID};if(suspended){input=false;if(tracker.context&&*tracker.context==next)tracker.visitLast=0;}if(!tracker.context||!(*tracker.context==next))input=false;suspended=false;tracker.enter(next);bool eligible=mumble->Context.IsGameFocused&&!mumble->Context.IsTextboxFocused&&!mumble->Context.IsMapOpen&&!mumble->Context.IsInCombat&&mumble->Context.MountIndex==Mumble::EMountIndex::None&&!(t-lastUiFrame<.5&&uiCapturesKeyboard);tracker.frame(t,now,pos(),input,eligible);}
+ else {Context next{n,m,mumble->Context.InstanceID};if(suspended){input=false;if(tracker.context&&*tracker.context==next)tracker.visitLast=0;}if(!tracker.context||!(*tracker.context==next)){input=false;vision.learning=0;}suspended=false;tracker.enter(next);bool eligible=mumble->Context.IsGameFocused&&!mumble->Context.IsTextboxFocused&&!mumble->Context.IsMapOpen&&!mumble->Context.IsInCombat&&mumble->Context.MountIndex==Mumble::EMountIndex::None&&!(t-lastUiFrame<.5&&uiCapturesKeyboard);tracker.frame(t,now,pos(),input,eligible);}
  // Flush a completed observation promptly; failed lock acquisition is retried next tick.
  if(tracker.dirty&&t>=nextSync-.8){nextSync=t+.2;syncState(now,true);}
 }
+int sampleX=0,sampleY=0;bool captureSample=false;
+void readLoot(){
+ if(vision.learning){
+  if(!visible||suspended||!tracker.context||!tracker.characters[tracker.context->name].visual){vision.learning=0;captureSample=false;return;}
+  if(captureSample){captureSample=false;vision.learn(api->SwapChain,sampleX,sampleY);}
+  return;
+ }
+ if(!tracker.pending||!tracker.visualAttempt)return;
+ auto t=mono();
+ if(t<vision.next&&vision.next-.125>=tracker.started)return;
+ vision.next=t+.125;
+ tracker.observe(vision.scan(api->SwapChain));
+}
 void render(){
+ auto mouse=ImGui::GetIO().MousePos;
+ captureSample=samplePressed.exchange(false)&&vision.learning&&ImGui::IsMousePosValid(&mouse);
+ if(captureSample){sampleX=int(mouse.x);sampleY=int(mouse.y);}
  lastUiFrame=mono();uiCapturesKeyboard=ImGui::GetIO().WantCaptureKeyboard;
  if(!visible)return;
  const auto now=wall();bool live=tracker.context.has_value()&&!suspended&&mumble&&identity;
@@ -137,6 +157,8 @@ void render(){
    ImGui::TableSetupColumn("Character");ImGui::TableSetupColumn("Straits");ImGui::TableSetupColumn("Malchor");ImGui::TableHeadersRow();
    for(auto& [ch,c]:tracker.characters)if(c.watch){ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);ImGui::TextUnformatted(ch.c_str());ImGui::TableSetColumnIndex(1);timer(ch,51,now);ImGui::TableSetColumnIndex(2);timer(ch,65,now);}ImGui::EndTable();}
   if(tracker.pending)ImGui::TextUnformatted("Detecting gathering...");
+  if(live&&tracker.lastLoot)ImGui::Text("Elder Wood Log: +%d (estimated), %d tree(s)",tracker.lastLoot,tracker.lastNodes);
+  if(live&&tracker.characters[n].visual)ImGui::Text("Loot: %s",vision.status);
   if(saveError)ImGui::TextUnformatted("Could not save data");
   if(ImGui::CollapsingHeader("Settings / calibration")){
    if(ImGui::Checkbox("Sound notification",&sound))tracker.dirty=true;
@@ -146,12 +168,34 @@ void render(){
    if(ImGui::SliderFloat("Node radius (meters)",&tracker.radius,.5f,8.f))tracker.dirty=true;
    if(ImGui::Checkbox("Estimate remaining nodes on map/character change",&tracker.infer))tracker.dirty=true;
    if(live){auto& c=tracker.characters[n];if(ImGui::Checkbox("Quickness / fast gathering (current character)",&c.quick)){tracker.cancel();tracker.dirty=true;}}
+   if(live){
+    auto& c=tracker.characters[n];
+    bool changed=ImGui::Checkbox("Visual Elder Wood + auto Reaping (beta)",&c.visual);
+    if(ImGui::Checkbox("Assume Glyph of Reaping on axe",&c.reaping)||changed){
+     tracker.cancel();tracker.visitLast=0;tracker.dirty=true;
+    }
+    if(c.visual){
+     ImGui::TextWrapped("Point at the center of an Elder Wood icon in the loot feed and tap Shift. Relearning clears quantity samples.");
+     if(ImGui::Button("Learn icon")){tracker.cancel();vision.learning=1;}
+     if(vision.profile.calibrated()){
+      ImGui::SliderInt("Stack size",&vision.quantity,2,50);
+      if(ImGui::Button("Learn stack number")){tracker.cancel();vision.learning=2;}
+      ImGui::TextWrapped("Point at the center of the number left of the item name and tap Shift.");
+      ImGui::TextUnformatted("Known sizes:");
+      for(auto& l:vision.profile.labels){ImGui::SameLine();ImGui::Text("%d",l.quantity);}
+     }
+     if(vision.learning){
+      ImGui::Text("Waiting for Shift on %s",vision.learning==1?"icon":"number");
+      if(ImGui::Button("Cancel sample"))vision.learning=0;
+     }
+    }else vision.learning=0;
+   }
    int k=key.load();if(ImGui::InputInt("Interaction key (Windows VK; F=70)",&k)){key=std::clamp(k,1,255);tracker.dirty=true;}
    if(live&&count(m)){auto& ps=tracker.points[m];ImGui::Text("%s: %d/%d calibrated",mapName(m),(int)ps.size(),count(m));
     if((int)ps.size()<count(m)&&ImGui::Button("Record current tree position")){auto p=pos();bool duplicate=false;for(auto q:ps)if(distance(p,q)<1.f)duplicate=true;if(!duplicate){ps.push_back(p);tracker.dirty=true;}}
     if(!ps.empty()&&ImGui::Button("Undo last position")){int i=(int)ps.size()-1;ps.pop_back();for(auto& [k,f]:tracker.farms)if(k.second==m){f.nodes[i]=0;f.inferred=0;}tracker.cancel();tracker.dirty=true;}
    }
-   if(live&&count(m)&&ImGui::Button("Clear current character/map timers")){tracker.farms.erase({n,m});tracker.visitLast=0;tracker.cancel();tracker.dirty=true;}
+   if(live&&count(m)&&ImGui::Button("Clear current character/map timers")){tracker.farms.erase({n,m});tracker.lastLoot=tracker.lastNodes=0;tracker.visitLast=0;tracker.cancel();tracker.dirty=true;}
    ImGui::TextUnformatted("~ = inferred; Unknown = no observation yet.");
   }
  }ImGui::End();
@@ -160,6 +204,7 @@ void onLoad(AddonAPI_t* a){
  api=a;ImGui::SetCurrentContext((ImGuiContext*)a->ImguiContext);ImGui::SetAllocatorFunctions((void*(*)(size_t,void*))a->ImguiMalloc,(void(*)(void*,void*))a->ImguiFree);
  nexus=(NexusLinkData_t*)a->DataLink_Get(DL_NEXUS_LINK);mumble=(Mumble::Data*)a->DataLink_Get(DL_MUMBLE_LINK);identity=(Mumble::Identity*)a->DataLink_Get(DL_MUMBLE_LINK_IDENTITY);
  auto dir=std::filesystem::u8path(a->Paths_GetAddonDirectory("gathering-tracker"));
+ vision.load(dir);
  DWORD size=GetEnvironmentVariableW(L"GW2_GATHERING_TRACKER_DIR",nullptr,0);
  if(size>1){std::wstring value(size,L'\0');DWORD got=GetEnvironmentVariableW(L"GW2_GATHERING_TRACKER_DIR",value.data(),size);if(got&&got<size){value.resize(got);dir=value;}}
  std::error_code ec;std::filesystem::create_directories(dir,ec);path=dir/"state.txt";
@@ -168,14 +213,14 @@ void onLoad(AddonAPI_t* a){
  a->Textures_LoadFromMemory("GT_ICON_HOVER",treeHover,sizeof(treeHover),nullptr);
  a->InputBinds_RegisterWithString(toggleId,toggle,"(null)");
  a->GUI_RegisterCloseOnEscape("Gathering Tracker",&visible);
- a->WndProc_Register(wnd);a->GUI_Register(RT_PreRender,tick);a->GUI_Register(RT_Render,render);
+ a->WndProc_Register(wnd);a->GUI_Register(RT_PreRender,tick);a->GUI_Register(RT_Render,render);a->GUI_Register(RT_PostRender,readLoot);
 }
 void onUnload(){
- api->GUI_Deregister(tick);api->GUI_Deregister(render);api->WndProc_Deregister(wnd);
+ api->GUI_Deregister(readLoot);api->GUI_Deregister(tick);api->GUI_Deregister(render);api->WndProc_Deregister(wnd);
  api->GUI_DeregisterCloseOnEscape("Gathering Tracker");if(shortcutAdded){api->QuickAccess_Remove(shortcutId);shortcutAdded=false;}api->InputBinds_Deregister(toggleId);
  tracker.disconnect();if(initialized&&tracker.dirty)for(int i=0;i<10;++i){if(syncState(wall(),false))break;Sleep(20);}
  if(soundPlayed)PlaySoundA(nullptr,nullptr,0);
 }
 
 }
-extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef(){static AddonDefinition_t d{};d.Signature=0x6B7A4E21;d.APIVersion=NEXUS_API_VERSION;d.Name="Gathering Tracker";d.Author="Gathering Tracker";d.Description="Estimated gathering cooldowns";d.Version.Major=0;d.Version.Minor=2;d.Load=onLoad;d.Unload=onUnload;d.Flags=AF_None;d.Provider=UP_None;return &d;}
+extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef(){static AddonDefinition_t d{};d.Signature=0x6B7A4E21;d.APIVersion=NEXUS_API_VERSION;d.Name="Gathering Tracker";d.Author="Gathering Tracker";d.Description="Estimated gathering cooldowns";d.Version.Major=0;d.Version.Minor=3;d.Load=onLoad;d.Unload=onUnload;d.Flags=AF_None;d.Provider=UP_None;return &d;}

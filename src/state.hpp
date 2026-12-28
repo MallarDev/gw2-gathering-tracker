@@ -34,6 +34,7 @@ inline State merge(const State& base,const State& local,State remote){
  for(const auto& [n,c]:local.characters){
   auto it=base.characters.find(n); Character old=it==base.characters.end()?Character{}:it->second;
   auto& dest=remote.characters[n];field(dest.watch,old.watch,c.watch);field(dest.quick,old.quick,c.quick);
+  field(dest.visual,old.visual,c.visual);field(dest.reaping,old.reaping,c.reaping);
  }
  mergeMap(remote.points,base.points,local.points);
  for(const auto& [k,f]:base.farms)if(!local.farms.count(k)){remote.farms.erase(k);remote.notified.erase(k);}
@@ -68,7 +69,7 @@ inline void writeState(std::ostream& f,const State& s){
  const auto& a=s.settings;
  f<<"settings "<<a.cooldown<<' '<<a.seconds<<' '<<a.radius<<' '<<a.infer<<' '<<a.key<<'\n';
  f<<"sound "<<a.sound<<'\n';
- for(const auto& [n,c]:s.characters)f<<"char "<<std::quoted(n)<<' '<<c.watch<<' '<<c.quick<<'\n';
+ for(const auto& [n,c]:s.characters)f<<"char "<<std::quoted(n)<<' '<<c.watch<<' '<<c.quick<<' '<<c.visual<<' '<<c.reaping<<'\n';
  for(const auto& [m,ps]:s.points)for(auto p:ps)f<<"point "<<m<<' '<<std::setprecision(9)<<p.x<<' '<<p.y<<' '<<p.z<<'\n';
  for(const auto& [k,v]:s.farms){f<<"farm "<<std::quoted(k.first)<<' '<<k.second<<' '<<v.inferred;for(auto t:v.nodes)f<<' '<<t;f<<'\n';}
  for(const auto& [k,v]:s.notified)f<<"notified "<<std::quoted(k.first)<<' '<<k.second<<' '<<v<<'\n';
@@ -78,7 +79,7 @@ inline bool readState(std::istream& f,State& s){
  while(std::getline(f,line)){std::istringstream in(line);std::string kind;if(!(in>>kind))continue;
   if(kind=="settings"){auto& a=out.settings;if(!(in>>a.cooldown>>a.seconds>>a.radius>>a.infer>>a.key))return false;settingsSeen=true;}
   else if(kind=="sound"){if(!(in>>out.settings.sound))return false;}
-  else if(kind=="char"){std::string n;Character c;if(!(in>>std::quoted(n)>>c.watch>>c.quick)||n.empty())return false;out.characters[n]=c;}
+  else if(kind=="char"){std::string n;Character c;if(!(in>>std::quoted(n)>>c.watch>>c.quick)||n.empty())return false;in>>std::ws;if(!in.eof()&&!(in>>c.visual>>c.reaping))return false;out.characters[n]=c;}
   else if(kind=="point"){unsigned m;Vec p;if(!(in>>m>>p.x>>p.y>>p.z)||!count(m)||!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.z))return false;auto& v=out.points[m];if(v.size()>=static_cast<size_t>(count(m)))return false;v.push_back(p);}
   else if(kind=="farm"){Key k;Farm v;if(!(in>>std::quoted(k.first)>>k.second>>v.inferred)||!count(k.second)||v.inferred<0)return false;for(auto& x:v.nodes)if(!(in>>x)||x<0)return false;if(!emptyFarm(v))out.farms[k]=v;}
   else if(kind=="notified"){Key k;Time stamp;if(!(in>>std::quoted(k.first)>>k.second>>stamp)||!count(k.second)||stamp<=0)return false;out.notified[k]=stamp;}

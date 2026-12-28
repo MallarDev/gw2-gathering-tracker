@@ -1,4 +1,4 @@
-# Gathering Tracker — Nexus addon (0.2.0 prototype)
+# Gathering Tracker — Nexus addon (0.3.0 prototype)
 
 Addon passivo para estimar o cooldown das árvores fixas de Straits of Devastation (map ID 51, 4 árvores) e Malchor's Leap (65, 5 árvores). Não envia teclas, não lê memória não documentada, não usa API key, nem automatiza o jogo.
 
@@ -59,3 +59,20 @@ Referências: https://raidcore.gg/gw2/guides/tools/nexus/addon-development/getti
 - **Instâncias simultâneas:** configure nomes MumbleLink diferentes (por exemplo, argumentos de jogo `-mumble GT_Main` e `-mumble GT_Alt`). O Nexus fornece o link correspondente à instância. Se os clientes usam a mesma pasta de addon, compartilham o estado automaticamente.
 - **Instalações/prefixos Wine separados:** configure a variável de ambiente `GW2_GATHERING_TRACKER_DIR` em todos os launchers apontando para o mesmo diretório físico, acessível ao processo Windows (por exemplo, `Z:\home\usuario\gw2-gathering-tracker`). Antes de iniciar, copie o `state.txt` existente para esse diretório, se quiser preservar os registros antigos. Faça backup antes de migrar. Não use uma pasta de rede que não suporte locks de arquivo; o suporte a locks entre prefixos Wine precisa de validação prática. Não altere/apague `state.lock` enquanto os clientes estiverem abertos.
 - O código não identifica automaticamente a conta nem sincroniza entre computadores; o escopo é o mesmo armazenamento local. Não foi validado dentro do jogo.
+
+## Elder Wood Log e Glyph of Reaping (0.3 beta)
+
+Atualize a DLL em todos os clientes antes de compartilhar o estado. As duas opções em Settings / calibration são independentes por personagem e começam desligadas. O estado antigo é lido automaticamente.
+
+- **Assume Glyph of Reaping on axe** para quem usa o glifo sempre. Após a interação e o tempo parado, conta a árvore alvo e as posições calibradas disponíveis a até 900 unidades (~22,86 m) do personagem. Funciona sem leitura de tela. Desative se trocar o machado.
+- **Visual Elder Wood + auto Reaping (beta)** exige aumento visível de Elder Wood. Se ligar as duas, exige o aumento e assume o alcance total do glifo. Com qualquer uma dessas opções, a saída do mapa não completa os nós distantes.
+- Com a leitura visual ligada sozinha, o addon estima uma árvore para 1 a 5 toras, duas para 6 a 8, três para 9 a 11 e assim por diante. Prioriza as árvores mais próximas e preserva as que já estão em cooldown. Não lê o equipamento nem confirma o glifo. Bônus, outras fontes, loot parcial ou misturado e colheitas em sequência podem alterar a estimativa.
+
+### Ensinar o layout uma vez
+
+1. Ative a opção visual. Deixe o painel fora da coluna de loot. Clique em **Learn icon** e, quando aparecer Elder Wood Log na lista de loot, coloque o mouse no centro do ícone e toque Shift. O addon observa a tecla sem bloquear a ação dela no jogo. Verifique se apareceu **Sample saved**.
+2. Se o Pie UI agrupa as toras, ajuste **Stack size** para um número que aparece à esquerda do nome do item (por exemplo, 12). Clique em **Learn stack number** e toque Shift com o mouse no centro desse número. Repita para outros valores comuns, como 15. Até 20 amostras. Cada quantidade precisa do próprio exemplo. Uma linha sem número reconhecido conta como uma tora.
+3. A partir da próxima coleta, basta usar a interação normal, mesmo com o painel fechado. O contador usa o maior aumento simultâneo sobre a primeira imagem após F, amostrando a coluna cerca de 8 vezes por segundo até 1,2 s além do tempo de coleta ou até sair do ponto. Não soma frames. Se o loot anterior sumir, o saldo pode ficar abaixo do real. Sem aumento reconhecido, o modo visual não registra cooldown.
+4. Refaça a calibração se mudar resolução, escala, posição, fonte ou tema. Aprender o ícone novamente apaga os exemplos de números. O arquivo elder-wood.txt na pasta local do addon armazena a amostra RGB de 12×12, máscaras de números de 24×16 e geometria. Clientes com a mesma pasta local precisam usar o mesmo layout.
+
+Usa a imagem renderizada via DX11 depois do ImGui. Suporta RGBA/BGRA 8 bits sem MSAA, ícone em coluna fixa e números claros em fundo escuro. Animações, transparência, HDR, cursor, outras janelas e deslocamentos podem atrapalhar. O acesso à GPU pode causar pequenas pausas. Não salva capturas completas nem envia imagens. Testes sintéticos cobrem a comparação e os timers. A precisão no GW2/Pie UI e o desempenho no Wine ainda precisam de teste em jogo.
