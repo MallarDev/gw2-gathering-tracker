@@ -1,10 +1,25 @@
-# Gathering Tracker — Nexus addon (0.3.0 prototype)
+# Gathering Tracker — Nexus addon (0.4.0 beta)
 
 Addon passivo para estimar o cooldown das árvores fixas de Straits of Devastation (map ID 51, 4 árvores) e Malchor's Leap (65, 5 árvores). Não envia teclas, não lê memória não documentada, não usa API key, nem automatiza o jogo.
 
+## Elder Wood Log e Glyph of Reaping (0.4 beta)
+
+A captura de tela foi removida. Não é necessário Pie UI, OCR, Shift nem ensinar ícones ou números. As posições das árvores continuam necessárias. Atualize a DLL em todos os clientes. Os timers, opções de Quickness, seleção e opção de Reaping são mantidos. O arquivo elder-wood.txt antigo é ignorado.
+
+### Ativar a leitura dos drops
+
+1. Instale e configure o [DRF no Nexus](https://raidcore.gg/gw2/addons/drf). O DRF acessa memória do jogo e usa um serviço externo. Antes de ativar, considere que os dados de farm passam pelo serviço. Entre em [drf.rs](https://drf.rs/) e obtenha seu token do DRF.
+2. Defina a variável de ambiente `GW2_GT_DRF_TOKEN` para o processo do jogo, usando apenas o token DRF, sem prefixo Bearer. No Lutris use Configurar → Opções do sistema → Variáveis de ambiente. Não use uma chave da ArenaNet. Não compartilhe o token nem o inclua em capturas ou configurações públicas. A variável fica acessível ao launcher e ao processo. Use o token correspondente em cada cliente.
+3. Reinicie o jogo e abra Gathering Tracker. Uma conexão aberta mostra "DRF: connected, waiting for data". Isso por si só não confirma a autenticação. Ao receber uma entrada positiva de Elder Wood o status muda para "DRF: received Elder Wood". O resultado da interação aceita aparece em separado. O addon não grava tokens nem mensagens em state.txt.
+4. Para estimar o glifo pela quantidade, deixe **Assume Glyph of Reaping on axe** desligado. Ative se usa o glifo sempre e quer incluir todas as árvores disponíveis no raio estimado de 900 unidades (22,86 m) após um ganho de madeira.
+
+O cliente lê mensagens data de wss://drf.rs/ws em segundo plano e soma somente ganhos de Elder Wood Log (19722) do personagem com o nome exato na interação em andamento. O tempo de chegada local define a janela, até a duração normal configurada mais 3 segundos. Atrasos, eventos repetidos, madeira de outra origem e bônus podem alterar a estimativa. A contagem considera aproximadamente três toras por árvore e prioriza as posições mais próximas, sem reiniciar timers ativos. A quantidade sugere o efeito do glifo, sem confirmar o equipamento. Com DRF ou Reaping, sair do mapa não completa árvores distantes.
+
+Com token configurado, uma tentativa sem ganho detectado não cria cooldown, inclusive se o serviço estiver offline. Há reconexão automática. Sem a variável, o painel mostra "Timer only" e continua disponível a heurística local por tempo e posição, sem identificação de itens. A leitura real em GW2, incluindo WinHTTP WebSocket no Wine/Proton, requer validação em jogo.
+
 ## Build / instalação
 
-O ZIP contém código-fonte, não DLL. O adaptador do Nexus usa a API 6 e Dear ImGui 1.80. É necessário compilar para Windows x64 (inclusive para GW2 rodando por Wine/Proton). No Windows com Visual Studio C++ e CMake:
+O artefato gathering-tracker do GitHub Actions contém a DLL. Para compilar o código-fonte, siga as instruções abaixo. O adaptador do Nexus usa a API 6 e Dear ImGui 1.80. É necessário compilar para Windows x64 (inclusive para GW2 rodando por Wine/Proton). No Windows com Visual Studio C++ e CMake:
 
 ```sh
 cmake -S . -B build -A x64
@@ -12,7 +27,7 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-O CMake baixa os headers públicos Nexus/Mumble e ImGui. Há também um workflow GitHub Actions em `.github/workflows/build.yml` para produzir a DLL como artefato. O workflow não foi executado neste ambiente. Os headers Nexus/Mumble apontam para `main`; para releases reproduzíveis, fixe commits após validar a compilação.
+O CMake baixa os headers públicos Nexus/Mumble, ImGui e nlohmann/json 3.12.0. Há também um workflow GitHub Actions em `.github/workflows/build.yml` para produzir a DLL como artefato. Os headers Nexus/Mumble apontam para `main`; para releases reproduzíveis, fixe commits após validar a compilação.
 
 Copie `build/Release/gathering-tracker.dll` para `<GW2>/addons/`, abra Nexus (Ctrl+O), Addons, e carregue Gathering Tracker.
 
@@ -26,7 +41,7 @@ Copie `build/Release/gathering-tracker.dll` para `<GW2>/addons/`, abra Nexus (Ct
 
 ## Modelo de detecção
 
-O callback WndProc observa o pressionamento, não consome a entrada. O loop de render consulta MumbleLink e NexusLink. Uma tentativa só começa em gameplay, com personagem observado, perto de um ponto calibrado, fora de combate, sem montagem, sem mapa aberto ou campo de texto. Movimento >0,45 m, afastamento do ponto, tela inválida ou intervalo de amostragem >0,5 s cancelam a tentativa. A conclusão por tempo parado é **heurística**, não confirmação de loot; NPCs, outra interação, cancelamento com outra skill e o estado real do nó podem produzir falsos positivos/negativos.
+O callback WndProc observa o pressionamento, não consome a entrada. O loop de render consulta MumbleLink e NexusLink. Uma tentativa só começa em gameplay, com personagem observado, perto de um ponto calibrado, fora de combate, sem montagem, sem mapa aberto ou campo de texto. Movimento >0,45 m, afastamento do ponto, tela inválida ou intervalo de amostragem >0,5 s cancelam a tentativa. Sem DRF, a conclusão por tempo parado é **heurística**, não confirmação de loot; NPCs, outra interação, cancelamento com outra skill e o estado real do nó podem produzir falsos positivos/negativos.
 
 Cada personagem/mapa possui timestamps por árvore. O painel mostra o maior cooldown restante, isto é, estimativa de quando todas as árvores conhecidas estarão prontas, além de contagem de árvores conhecidas/prontas. `Unknown` indica falta de registro; `Ready` significa somente que o tempo estimado passou. `~` indica inferência pela saída do mapa/personagem. O horário persistido é Unix time, de modo que o cooldown continua offline.
 
@@ -60,19 +75,3 @@ Referências: https://raidcore.gg/gw2/guides/tools/nexus/addon-development/getti
 - **Instalações/prefixos Wine separados:** configure a variável de ambiente `GW2_GATHERING_TRACKER_DIR` em todos os launchers apontando para o mesmo diretório físico, acessível ao processo Windows (por exemplo, `Z:\home\usuario\gw2-gathering-tracker`). Antes de iniciar, copie o `state.txt` existente para esse diretório, se quiser preservar os registros antigos. Faça backup antes de migrar. Não use uma pasta de rede que não suporte locks de arquivo; o suporte a locks entre prefixos Wine precisa de validação prática. Não altere/apague `state.lock` enquanto os clientes estiverem abertos.
 - O código não identifica automaticamente a conta nem sincroniza entre computadores; o escopo é o mesmo armazenamento local. Não foi validado dentro do jogo.
 
-## Elder Wood Log e Glyph of Reaping (0.3 beta)
-
-Atualize a DLL em todos os clientes antes de compartilhar o estado. As duas opções em Settings / calibration são independentes por personagem e começam desligadas. O estado antigo é lido automaticamente.
-
-- **Assume Glyph of Reaping on axe** para quem usa o glifo sempre. Após a interação e o tempo parado, conta a árvore alvo e as posições calibradas disponíveis a até 900 unidades (~22,86 m) do personagem. Funciona sem leitura de tela. Desative se trocar o machado.
-- **Visual Elder Wood + auto Reaping (beta)** exige aumento visível de Elder Wood. Se ligar as duas, exige o aumento e assume o alcance total do glifo. Com qualquer uma dessas opções, a saída do mapa não completa os nós distantes.
-- Com a leitura visual ligada sozinha, o addon estima uma árvore para 1 a 5 toras, duas para 6 a 8, três para 9 a 11 e assim por diante. Prioriza as árvores mais próximas e preserva as que já estão em cooldown. Não lê o equipamento nem confirma o glifo. Bônus, outras fontes, loot parcial ou misturado e colheitas em sequência podem alterar a estimativa.
-
-### Ensinar o layout uma vez
-
-1. Ative a opção visual. Deixe o painel fora da coluna de loot. Clique em **Learn icon** e, quando aparecer Elder Wood Log na lista de loot, coloque o mouse no centro do ícone e toque Shift. O addon observa a tecla sem bloquear a ação dela no jogo. Verifique se apareceu **Sample saved**.
-2. Se o Pie UI agrupa as toras, ajuste **Stack size** para um número que aparece à esquerda do nome do item (por exemplo, 12). Clique em **Learn stack number** e toque Shift com o mouse no centro desse número. Repita para outros valores comuns, como 15. Até 20 amostras. Cada quantidade precisa do próprio exemplo. Uma linha sem número reconhecido conta como uma tora.
-3. A partir da próxima coleta, basta usar a interação normal, mesmo com o painel fechado. O contador usa o maior aumento simultâneo sobre a primeira imagem após F, amostrando a coluna cerca de 8 vezes por segundo até 1,2 s além do tempo de coleta ou até sair do ponto. Não soma frames. Se o loot anterior sumir, o saldo pode ficar abaixo do real. Sem aumento reconhecido, o modo visual não registra cooldown.
-4. Refaça a calibração se mudar resolução, escala, posição, fonte ou tema. Aprender o ícone novamente apaga os exemplos de números. O arquivo elder-wood.txt na pasta local do addon armazena a amostra RGB de 12×12, máscaras de números de 24×16 e geometria. Clientes com a mesma pasta local precisam usar o mesmo layout.
-
-Usa a imagem renderizada via DX11 depois do ImGui. Suporta RGBA/BGRA 8 bits sem MSAA, ícone em coluna fixa e números claros em fundo escuro. Animações, transparência, HDR, cursor, outras janelas e deslocamentos podem atrapalhar. O acesso à GPU pode causar pequenas pausas. Não salva capturas completas nem envia imagens. Testes sintéticos cobrem a comparação e os timers. A precisão no GW2/Pie UI e o desempenho no Wine ainda precisam de teste em jogo.

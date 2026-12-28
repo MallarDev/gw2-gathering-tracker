@@ -1,4 +1,5 @@
 #pragma once
+#include "loot.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -12,7 +13,7 @@ using Time = std::int64_t; // unix seconds
 struct Vec { float x{},y{},z{}; bool operator==(const Vec& b)const{return x==b.x&&y==b.y&&z==b.z;} };
 inline float distance(Vec a,Vec b){return std::sqrt((a.x-b.x)*(a.x-b.x)+(a.y-b.y)*(a.y-b.y)+(a.z-b.z)*(a.z-b.z));}
 inline int count(unsigned map){return map==51?4:map==65?5:0;}
-struct Character { bool watch=false,quick=false,visual=false,reaping=false; bool operator==(const Character& b)const{return watch==b.watch&&quick==b.quick&&visual==b.visual&&reaping==b.reaping;} };
+struct Character { bool watch=false,quick=false,reaping=false; bool operator==(const Character& b)const{return watch==b.watch&&quick==b.quick&&reaping==b.reaping;} };
 struct Farm { std::array<Time,5> nodes{}; Time inferred{}; bool operator==(const Farm& f)const{return nodes==f.nodes&&inferred==f.inferred;} };
 using Key=std::pair<std::string,unsigned>;
 struct Context { std::string name; unsigned map{},instance{}; bool operator==(const Context& b)const{return name==b.name&&map==b.map&&instance==b.instance;} };
@@ -23,21 +24,23 @@ struct Tracker {
  int cooldown=3600; float seconds=2.8f, radius=3.f; bool infer=true;
  std::optional<Context> context; std::optional<int> pending; Vec start{}; double started{},lastFrame{}; bool hadFrame=false;
  Time visitLast{}; bool dirty=false;
- int before=-1,peak=0,lastLoot=0,lastNodes=0;
- bool visualAttempt=false,forceArea=false;
- void cancel(){pending.reset();before=-1;peak=0;visualAttempt=false;}
- void observe(int total){
-  if(!pending||!visualAttempt||total<0)return;
-  if(before<0)before=total;
-  peak=std::max(peak,total-before);
+ bool useDrf=false,forceArea=false;
+ int logs=0,lastLoot=0,lastNodes=0;
+ double lastDrop=0;
+ void cancel(){pending.reset();logs=0;lastDrop=0;}
+ void observe(const WoodDrop& drop){
+  if(!pending||!useDrf||!context||drop.character!=context->name||
+     drop.received<started||drop.received>started+seconds+3.0||drop.amount<=0||drop.amount>250)return;
+  logs=std::min(1000,logs+drop.amount);
+  lastDrop=drop.received;
  }
  void complete(Time wall){
   auto& f=farms[{context->name,context->map}];
-  lastLoot=visualAttempt?peak:0;
+  lastLoot=logs;
   lastNodes=1;
   f.nodes[*pending]=wall;
   // An axe normally gives three logs. Six or more suggest multiple nodes.
-  // Manual mode trusts the equipped tool even if loot labels are hidden.
+  // Manual mode trusts the equipped tool when the user selects it.
   int limit=forceArea?count(context->map):std::max(1,lastLoot/3);
   const auto& ps=points.at(context->map);
   std::vector<std::pair<float,int>> nearby;
@@ -51,7 +54,7 @@ struct Tracker {
    f.nodes[i]=wall;++lastNodes;
   }
   // Do not fill in distant trees on exit after a bounded observation.
-  visitLast=visualAttempt||forceArea?0:wall;
+  visitLast=useDrf||forceArea?0:wall;
   dirty=true;cancel();
  }
  void suspend(){cancel();hadFrame=false;} // loading/disconnect is not a completed visit
@@ -77,15 +80,21 @@ struct Tracker {
   if(pending){
    const double duration=seconds/(c.quick?1.5:1.0);
    bool moved=distance(pos,start)>0.45f||nearest(pos)!=*pending;
-   if(mono-started<duration){if(moved)cancel();return;}
-   if(!visualAttempt){if(moved)cancel();else complete(wall);return;}
-   if(moved||mono-started>=duration+1.2){
-    if(peak>0)complete(wall);
-    else {lastLoot=lastNodes=0;cancel();}
+   if(useDrf){
+    // Wait for the other strikes in this interaction. No drop means no timer.
+    bool settled=logs&&(moved||interaction||(mono-started>=duration&&mono-lastDrop>=.65));
+    if(settled||mono-started>=seconds+3.0){
+     if(logs)complete(wall);
+     else {lastLoot=lastNodes=0;cancel();}
+    }else if(moved&&mono-started<duration&&!logs)cancel();
+    if(!interaction||pending)return;
+   }else{
+    if(moved)cancel();
+    else if(mono-started>=duration)complete(wall);
+    return;
    }
-   return;
   }
-  if(interaction){int n=nearest(pos);if(n>=0&&(!f.nodes[n]||wall-f.nodes[n]>=cooldown)){pending=n;start=pos;started=mono;visualAttempt=c.visual;forceArea=c.reaping;}}
+  if(interaction){int n=nearest(pos);if(n>=0&&(!f.nodes[n]||wall-f.nodes[n]>=cooldown)){pending=n;start=pos;started=mono;forceArea=c.reaping;}}
  }
  Time remaining(Time last,Time now)const{return last?std::clamp<Time>(last+cooldown-now,0,cooldown):0;}
  std::optional<Time> readyStamp(const Farm& f,unsigned map,Time now)const{if(!count(map))return {};Time latest=0;for(int i=0;i<count(map);++i){Time last=std::max(f.nodes[i],f.inferred);if(!last||remaining(last,now))return {};latest=std::max(latest,last);}return latest;}
