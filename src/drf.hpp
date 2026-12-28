@@ -44,6 +44,8 @@ class Drf {
   Handle socket{WinHttpWebSocketCompleteUpgrade(request.h,0)};
   if(!socket.h||stopping)return;
   WinHttpCloseHandle(request.h);request.h=nullptr;
+  DWORD closeTimeout=1000;
+  WinHttpSetOption(socket.h,WINHTTP_OPTION_WEB_SOCKET_CLOSE_TIMEOUT,&closeTimeout,sizeof(closeTimeout));
   if(WinHttpWebSocketSend(socket.h,WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE,
        const_cast<char*>(auth.data()),DWORD(auth.size()))!=NO_ERROR)return;
   {
@@ -69,7 +71,6 @@ class Drf {
    }
   }
   std::lock_guard<std::mutex> guard(lock);
-  if(!active)socket.h=nullptr; // stop() already closed it
   active=nullptr;
  }
 public:
@@ -95,7 +96,9 @@ public:
   stopping=true;
   {
    std::lock_guard<std::mutex> guard(lock);
-   if(active){WinHttpCloseHandle(active);active=nullptr;}
+   // Cancel a pending receive. Only the worker releases the handle, after
+   // WinHttpWebSocketReceive returns, including on concurrent disconnect.
+   if(active)WinHttpWebSocketClose(active,WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS,nullptr,0);
   }
   wake.notify_all();
   if(worker.joinable())worker.join();

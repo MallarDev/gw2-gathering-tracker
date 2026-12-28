@@ -56,6 +56,16 @@ void lootTests(){
  t.useDrf=true;t.characters["C"]={true,true,false};
  t.frame(20,1000,{},true,true);t.observe({"C",15,20.1});t.suspend();
  check(emptyFarm(t.farms[{"C",65}]));
+ // A fresh attempt after a switch must ignore late loot from the previous client.
+ t.enter({"D",65,1});t.characters["D"]={true,false,false};
+ t.frame(21,1001,{},true,true);t.observe({"C",15,21.1});
+ for(int i=1;i<=60;++i){
+  if(i==33)t.observe({"D",12,24.3});
+  t.frame(21+i*.1,1001+i/10,{},false,true);
+ }
+ check(t.lastLoot==12&&t.lastNodes==4&&!t.farms[{"D",65}].nodes[3]);
+ State legacy;std::istringstream old("settings 3600 2.8 3 1 70\nchar \"A\" 1 0 1 1\n");
+ check(readState(old,legacy)&&legacy.characters["A"].reaping);
  State st;st.characters=t.characters;std::stringstream stream;writeState(stream,st);
  State out;check(readState(stream,out)&&st==out);
  State first=st,second=st;first.characters["A"].reaping=true;second.characters["A"].quick=true;
